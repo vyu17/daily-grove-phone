@@ -1,0 +1,6 @@
+{
+  "id": "./", "name": "Daily Grove checklist", "short_name": "Daily Grove",
+  "start_url": "./", "scope": "./", "display": "standalone",
+  "theme_color": "#294b3d", "background_color": "#f7f7ef",
+  "icons": [{ "src": "./leaf.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

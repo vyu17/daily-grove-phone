@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#294b3d">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="./phone.css">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./leaf.svg">
+<title>Daily Grove checklist</title>
+<script src="./phone.js" defer></script>
+</head>
+<body>
+<main>
+  <header><img src="./leaf.svg" width="36" height="36" alt=""><span>Daily Grove</span></header>
+  <h1>Phone checklist</h1>
+  <p id="message" role="status"></p>
+  <p id="empty">On your computer, choose <strong>Send to phone</strong> in Today or Calendar. Scan the QR code with your phone camera.</p>
+  <section id="checklist" hidden>
+    <label id="switcher" hidden>Saved checklists <select id="lists"></select></label>
+    <h2 id="day"></h2>
+    <ul id="rows"></ul>
+    <div class="actions">
+      <button id="share" hidden>Share checkoff file…</button>
+      <button id="save">Save checkoff file</button>
+    </div>
+    <p id="export-help">Choose Drive or Files in your phone’s share or save menu, or move the download there. On your computer, choose <strong>Import phone checkoffs</strong>.</p>
+    <button id="remove">Remove this checklist from phone</button>
+  </section>
+  <footer id="offline" role="status"></footer>
+</main>
+</body>
+</html>
