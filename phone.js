@@ -8,9 +8,10 @@ let current;
 const message = text => { byId('message').textContent = text; };
 
 function validList(list) {
-  return list?.v === 1 && uuid.test(list.id) && /^\d{4}-\d{2}-\d{2}$/.test(list.day) &&
+  return (list?.v === 1 || list?.v === 2) && uuid.test(list.id) && /^\d{4}-\d{2}-\d{2}$/.test(list.day) &&
     !Number.isNaN(Date.parse(list.day + 'T12:00:00')) && Array.isArray(list.rows) && list.rows.length >= 1 && list.rows.length <= 32 &&
-    list.rows.every(row => Array.isArray(row) && row.length === 3 &&
+    list.rows.every(row => Array.isArray(row) && row.length === (list.v === 1 ? 3 : 4) &&
+      (list.v === 1 || ['Training','Conditioning','Food','Lifestyle','Work'].includes(row[3])) &&
       row.every(value => typeof value === 'string') && row[0].length > 0 &&
       (row[1] === '' || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row[1])) && (row[2] === '' || uuid.test(row[2])));
 }
@@ -24,6 +25,9 @@ function readScan() {
     const binary = atob(fragment.slice(6).replaceAll('-','+').replaceAll('_','/'));
     list = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(binary,c => c.charCodeAt(0))));
   } catch { /* Reject incomplete codes below. */ }
+  if (list?.v === 1 && Array.isArray(list.categories) && validList(list)) {
+    list = {...list, v:2, rows:list.rows.map((row,index) => [...row,list.categories[index]])};
+  }
   if (!validList(list)) throw new Error('This checklist is unreadable. Scan a fresh code from Daily Grove.');
   localStorage.setItem(listPrefix + list.id,JSON.stringify(list));
   activeId = list.id;
@@ -46,7 +50,11 @@ const shareFiles = typeof navigator.share === 'function' &&
 
 function updateExport() {
   const empty = !completions().length;
-  byId('save').disabled = byId('share').disabled = empty;
+  byId('manual').hidden = true;
+  byId('save').disabled = byId('share').disabled = byId('copy').disabled = empty;
+  for (const button of byId('bulk').children) {
+    button.disabled = !current.rows.some(([,,key,track]) => key && (!button.value || button.value === track) && !localStorage.getItem(markPrefix + key));
+  }
   byId('share').hidden = !shareFiles;
 }
 
@@ -60,14 +68,33 @@ function render() {
   byId('switcher').hidden = lists.length < 2;
   byId('lists').replaceChildren(...lists.map(list => new Option(list.day + ' · ' + list.rows[0][0],list.id,false,list.id === activeId)));
   byId('day').textContent = new Date(current.day + 'T12:00:00').toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'});
-  const rows = current.rows.map(([name,time,key]) => {
+  const categories = [...new Set(current.rows.filter(row => row[2] && row[3]).map(row => row[3]))];
+  byId('bulk').replaceChildren(...['',...categories].map(category => {
+    const button = document.createElement('button');
+    button.textContent = 'Check all' + (category ? ' ' + category : '');
+    button.value = category;
+    button.onclick = () => {
+      let count = 0;
+      try {
+        for (const [,,key,track] of current.rows) {
+          if (!key || (category && track !== category) || localStorage.getItem(markPrefix + key)) continue;
+          localStorage.setItem(markPrefix + key,'1');
+          count++;
+        }
+        message(count + ' checked. Tap an individual box to undo it before exporting.');
+      } catch { message(count + ' checked before storage became unavailable. Review the list and retry.'); }
+      render();
+    };
+    return button;
+  }));
+  const rows = current.rows.map(([name,time,key,track]) => {
     const li = document.createElement('li');
     const line = document.createElement(key ? 'label' : 'div');
     const copy = document.createElement('span');
     const title = document.createElement('strong');
     title.textContent = name;
     const detail = document.createElement('small');
-    detail.textContent = (time || 'Any time') + (key ? '' : ' · View only');
+    detail.textContent = (time || 'Any time') + (track ? ' · ' + track : '') + (key ? '' : ' · View only');
     if (key) {
       const input = document.createElement('input');
       input.type = 'checkbox';
@@ -99,14 +126,29 @@ function openChecklist() {
   try { render(); } catch { message('Phone storage is unavailable. Allow browser storage and scan the checklist again.'); }
 }
 
-async function exportFile(share) {
+async function exportFile(method) {
   try {
     const checked = completions();
     if (!checked.length) return;
     const payload = {format:'daily-grove-phone-checkoffs', version:1, day:current.day, checked};
     const name = 'daily-grove-' + current.day + '-' + activeId.slice(0,8) + '.checkoffs.json';
     const file = new File([JSON.stringify(payload)],name,{type:'application/json'});
-    if (share) {
+    if (method === 'copy') {
+      const text = JSON.stringify(payload);
+      try {
+        await navigator.clipboard.writeText(text);
+        message('Checkoff text copied. Transfer it privately and paste it into Import phone checkoffs.');
+      } catch {
+        byId('manual').hidden = false;
+        byId('output').value = text;
+        byId('output').focus();
+        byId('output').select();
+        message('Use your phone’s Copy command on the selected text.');
+      }
+      return;
+    }
+    if (method === 'share') {
+      message('Opening the share menu. If it stays closed, use Copy checkoff text or Save checkoff file.');
       await navigator.share({files:[file]});
     } else if (window.showSaveFilePicker) {
       const handle = await window.showSaveFilePicker({id:'daily-grove-checkoffs',suggestedName:name,
@@ -126,12 +168,28 @@ async function exportFile(share) {
     }
     message('Your checkoffs are still saved here. Import the file on your computer.');
   } catch (error) {
-    if (error.name !== 'AbortError') message('Could not export the file. Try another save or share destination.');
+    message(error.name === 'AbortError' ? 'Export canceled. Your checkoffs are saved here.' : 'Export unavailable. Use Copy checkoff text or move the JSON from Downloads.');
   }
 }
 
-byId('save').addEventListener('click',() => exportFile(false));
-byId('share').addEventListener('click',() => exportFile(true));
+byId('plan').addEventListener('change',async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    if (file.size > 1024*1024) throw new Error('Choose a plan file up to 1 MB.');
+    const plan = JSON.parse(await file.text());
+    if (plan?.format !== 'daily-grove-phone-plan' || plan.version !== 1 ||
+        !Array.isArray(plan.lists) || !plan.lists.length || !plan.lists.every(validList)) throw new Error('Choose a Daily Grove plan file.');
+    for (const list of plan.lists) localStorage.setItem(listPrefix + list.id,JSON.stringify(list));
+    activeId = plan.lists[0].id;
+    render();
+    message('Plan saved. Choose a day under Saved checklists.');
+  } catch (error) { message(error.message || 'Could not open this plan.'); }
+  finally { event.target.value = ''; }
+});
+byId('copy').addEventListener('click',() => exportFile('copy'));
+byId('save').addEventListener('click',() => exportFile('save'));
+byId('share').addEventListener('click',() => exportFile('share'));
 byId('lists').addEventListener('change',event => { activeId = event.target.value; message(''); render(); });
 byId('remove').addEventListener('click',() => {
   if (!confirm('Remove this checklist from this phone? Export any checkoffs you still need first.')) return;

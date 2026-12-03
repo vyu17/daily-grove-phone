@@ -18,15 +18,19 @@
   <h1>Phone checklist</h1>
   <p id="message" role="status"></p>
   <p id="empty">On your computer, choose <strong>Send to phone</strong> in Today or Calendar. Scan the QR code with your phone camera.</p>
+  <label>Open plan file <input id="plan" type="file" accept=".json,application/json"></label>
   <section id="checklist" hidden>
     <label id="switcher" hidden>Saved checklists <select id="lists"></select></label>
     <h2 id="day"></h2>
+    <div class="actions" id="bulk" aria-label="Bulk checkoffs"></div>
     <ul id="rows"></ul>
     <div class="actions">
       <button id="share" hidden>Share checkoff file…</button>
       <button id="save">Save checkoff file</button>
+      <button id="copy">Copy checkoff text</button>
     </div>
-    <p id="export-help">Choose Drive or Files in your phone’s share or save menu, or move the download there. On your computer, choose <strong>Import phone checkoffs</strong>.</p>
+    <p id="export-help">If your browser downloads directly, find the JSON in Downloads and use your Files app to move or share it. You can also copy checkoff text and paste it under <strong>Import phone checkoffs</strong> on your computer.</p>
+    <label id="manual" hidden>Checkoff text to copy <textarea id="output" readonly></textarea></label>
     <button id="remove">Remove this checklist from phone</button>
   </section>
   <footer id="offline" role="status"></footer>

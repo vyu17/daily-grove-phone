@@ -1,6 +1,6 @@
 // All cached content is the public app. The calendar travels in the URL fragment.
 const prefix = 'daily-grove-phone:' + self.registration.scope + ':';
-const cacheName = prefix + '1';
+const cacheName = prefix + '2';
 const shell = ['./', './index.html', './phone.js', './phone.css', './manifest.webmanifest', './leaf.svg'];
 const urls = new Set(shell.map(path => new URL(path,self.registration.scope).href));
 self.addEventListener('install', event => {
