@@ -3,7 +3,9 @@ const byId = id => document.getElementById(id);
 const listPrefix = 'daily-grove/phone/v1/list/';
 const markPrefix = 'daily-grove/phone/v1/done/';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-let activeId = '';
+let activeDay = '';
+let downloadUrl;
+let exportAttempt = 0;
 let current;
 const message = text => { byId('message').textContent = text; };
 
@@ -29,8 +31,8 @@ function readScan() {
     list = {...list, v:2, rows:list.rows.map((row,index) => [...row,list.categories[index]])};
   }
   if (!validList(list)) throw new Error('This checklist is unreadable. Scan a fresh code from Daily Grove.');
-  localStorage.setItem(listPrefix + list.id,JSON.stringify(list));
-  activeId = list.id;
+  storeList(list,savedLists());
+  activeDay = list.day;
   history.replaceState(null,'',location.pathname);
   message('Checklist saved on this phone.');
 }
@@ -45,28 +47,84 @@ function completions() {
   return current.rows.map(row => row[2]).filter(key => key && localStorage.getItem(markPrefix + key) === '1');
 }
 
-const shareFiles = typeof navigator.share === 'function' &&
-  navigator.canShare?.({files:[new File(['{}'],'checkoffs.json',{type:'application/json'})]});
+// Keep the original records and checkoff keys. A regenerated QR has a new list ID.
+function storeList(list, existing) {
+  const duplicate = existing.find(old => old.day === list.day && old.id !== list.id &&
+    JSON.stringify(old.rows) === JSON.stringify(list.rows) &&
+    JSON.stringify(old.viewOnlyKeys) === JSON.stringify(list.viewOnlyKeys));
+  if (!duplicate) {
+    localStorage.setItem(listPrefix + list.id,JSON.stringify(list));
+    existing.push(list);
+  }
+}
+
+function rowsForDay(lists) {
+  const rows = new Map();
+  const retired = new Set();
+  for (const list of lists) {
+    list.rows.forEach((row,index) => {
+      const oldKey = list.viewOnlyKeys?.[index];
+      if (!row[2] && uuid.test(oldKey)) retired.add(oldKey);
+    });
+  }
+  for (const list of lists) {
+    const counts = new Map();
+    for (const row of list.rows) {
+      const key = row[2];
+      if (retired.has(key)) continue;
+      if (key) {
+        rows.set(key,row);
+      } else {
+        // Preserve repeated view-only blocks within a single schedule.
+        const label = JSON.stringify(row);
+        const index = counts.get(label) || 0;
+        counts.set(label,index + 1);
+        rows.set(label + '/' + index,row);
+      }
+    }
+  }
+  return [...rows.values()].sort((a,b) => (a[1] || '24:00').localeCompare(b[1] || '24:00'));
+}
+
+const exportStatus = text => { byId('export-status').textContent = text; };
+
+function resetTransfer() {
+  exportAttempt++;
+  byId('manual').hidden = true;
+  byId('output').value = '';
+  byId('download').removeAttribute('href');
+  byId('download').hidden = true;
+  if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+  downloadUrl = undefined;
+}
 
 function updateExport() {
-  const empty = !completions().length;
-  byId('manual').hidden = true;
-  byId('save').disabled = byId('share').disabled = byId('copy').disabled = empty;
+  resetTransfer();
+  const count = completions().length;
+  const parts = Math.ceil(count / 32);
+  const part = Math.min(Number(byId('part').value) || 0,Math.max(0,parts-1));
+  byId('parts').hidden = parts < 2;
+  byId('part').replaceChildren(...Array.from({length:parts},(_,i) =>
+    new Option('Part ' + (i+1) + ' of ' + parts,String(i),false,i === part)));
+  byId('save').disabled = byId('share').disabled = byId('copy').disabled = !count;
+  exportStatus(count ? count + (count === 1 ? ' task' : ' tasks') + ' checked. ' +
+    (parts > 1 ? 'Export each part separately.' : 'Ready to export.') : 'Check a task to enable export.');
   for (const button of byId('bulk').children) {
     button.disabled = !current.rows.some(([,,key,track]) => key && (!button.value || button.value === track) && !localStorage.getItem(markPrefix + key));
   }
-  byId('share').hidden = !shareFiles;
+
 }
 
 function render() {
   const lists = savedLists();
-  current = lists.find(list => list.id === activeId) ?? lists[0];
-  byId('checklist').hidden = !current;
-  byId('empty').hidden = Boolean(current);
-  if (!current) return;
-  activeId = current.id;
-  byId('switcher').hidden = lists.length < 2;
-  byId('lists').replaceChildren(...lists.map(list => new Option(list.day + ' · ' + list.rows[0][0],list.id,false,list.id === activeId)));
+  const days = [...new Set(lists.map(list => list.day))];
+  if (!days.includes(activeDay)) activeDay = days[0] || '';
+  byId('checklist').hidden = !activeDay;
+  byId('empty').hidden = Boolean(activeDay);
+  if (!activeDay) { current = undefined; resetTransfer(); return; }
+  current = {day:activeDay,rows:rowsForDay(lists.filter(list => list.day === activeDay))};
+  byId('switcher').hidden = days.length < 2;
+  byId('lists').replaceChildren(...days.map(day => new Option(day,day,false,day === activeDay)));
   byId('day').textContent = new Date(current.day + 'T12:00:00').toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'});
   const categories = [...new Set(current.rows.filter(row => row[2] && row[3]).map(row => row[3]))];
   byId('bulk').replaceChildren(...['',...categories].map(category => {
@@ -127,48 +185,53 @@ function openChecklist() {
 }
 
 async function exportFile(method) {
+  const attempt = ++exportAttempt;
+  const status = text => { if (attempt === exportAttempt) exportStatus(text); };
+  const part = Number(byId('part').value) || 0;
+  const checked = completions().slice(part*32,(part+1)*32);
+  if (!checked.length) { status('Check a task to enable export.'); return; }
+  const text = JSON.stringify({format:'daily-grove-phone-checkoffs',version:1,day:current.day,checked});
+  const name = 'daily-grove-' + current.day + (byId('parts').hidden ? '' : '-part-' + (part+1)) + '.checkoffs.json';
+  // Prepare the manual transfer synchronously, even if a native prompt never settles.
+  const output = byId('output');
+  output.value = text;
+  byId('manual').hidden = false;
+  const fallback = 'You can also press and hold the checkoff text below to copy it.';
+  status('Preparing export. ' + fallback);
   try {
-    const checked = completions();
-    if (!checked.length) return;
-    const payload = {format:'daily-grove-phone-checkoffs', version:1, day:current.day, checked};
-    const name = 'daily-grove-' + current.day + '-' + activeId.slice(0,8) + '.checkoffs.json';
-    const file = new File([JSON.stringify(payload)],name,{type:'application/json'});
+    const blob = new Blob([text],{type:'application/json'});
+    const link = byId('download');
+    if (!downloadUrl) downloadUrl = URL.createObjectURL(blob);
+    link.href = downloadUrl;
+    link.download = name;
+    link.hidden = false;
     if (method === 'copy') {
-      const text = JSON.stringify(payload);
-      try {
-        await navigator.clipboard.writeText(text);
-        message('Checkoff text copied. Transfer it privately and paste it into Import phone checkoffs.');
-      } catch {
-        byId('manual').hidden = false;
-        byId('output').value = text;
-        byId('output').focus();
-        byId('output').select();
-        message('Use your phone’s Copy command on the selected text.');
-      }
-      return;
-    }
-    if (method === 'share') {
-      message('Opening the share menu. If it stays closed, use Copy checkoff text or Save checkoff file.');
-      await navigator.share({files:[file]});
+      output.focus();
+      output.select();
+      status('Checkoff text selected. Use Copy if Brave asks. ' + fallback);
+      await navigator.clipboard.writeText(text);
+      status('Copied. Paste this text into Import phone checkoffs on your computer.');
+    } else if (method === 'share') {
+      const file = new File([blob],name,{type:blob.type});
+      const data = navigator.canShare?.({files:[file]}) ? {files:[file]} : {text};
+      status('Opening the share menu. If it stays closed, use Download JSON file or copy the text below.');
+      await navigator.share(data);
+      status('Share menu finished. Your checkoffs are still saved here.');
     } else if (window.showSaveFilePicker) {
+      status('Opening the save dialog. If it stays closed, use Download JSON file below.');
       const handle = await window.showSaveFilePicker({id:'daily-grove-checkoffs',suggestedName:name,
         types:[{description:'Checkoff file',accept:{'application/json':['.json']}}]});
       const stream = await handle.createWritable();
-      try { await stream.write(file); await stream.close(); }
+      try { await stream.write(blob); await stream.close(); }
       catch (error) { await stream.abort().catch(() => {}); throw error; }
+      status('Saved ' + name + '. Import it on your computer.');
     } else {
-      const link = document.createElement('a');
-      const url = URL.createObjectURL(file);
-      link.href = url;
-      link.download = name;
-      document.body.append(link);
       link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url),60000);
+      status('Download requested. Look for ' + name + ' in Downloads, or use the link below.');
     }
-    message('Your checkoffs are still saved here. Import the file on your computer.');
   } catch (error) {
-    message(error.name === 'AbortError' ? 'Export canceled. Your checkoffs are saved here.' : 'Export unavailable. Use Copy checkoff text or move the JSON from Downloads.');
+    status((error?.name === 'AbortError' ? 'Export canceled. ' : 'Browser export unavailable. ') +
+      'Your checkoffs are saved here. ' + fallback);
   }
 }
 
@@ -180,8 +243,9 @@ byId('plan').addEventListener('change',async event => {
     const plan = JSON.parse(await file.text());
     if (plan?.format !== 'daily-grove-phone-plan' || plan.version !== 1 ||
         !Array.isArray(plan.lists) || !plan.lists.length || !plan.lists.every(validList)) throw new Error('Choose a Daily Grove plan file.');
-    for (const list of plan.lists) localStorage.setItem(listPrefix + list.id,JSON.stringify(list));
-    activeId = plan.lists[0].id;
+    const existing = savedLists();
+    for (const list of plan.lists) storeList(list,existing);
+    activeDay = plan.lists[0].day;
     render();
     message('Plan saved. Choose a day under Saved checklists.');
   } catch (error) { message(error.message || 'Could not open this plan.'); }
@@ -190,12 +254,14 @@ byId('plan').addEventListener('change',async event => {
 byId('copy').addEventListener('click',() => exportFile('copy'));
 byId('save').addEventListener('click',() => exportFile('save'));
 byId('share').addEventListener('click',() => exportFile('share'));
-byId('lists').addEventListener('change',event => { activeId = event.target.value; message(''); render(); });
+byId('lists').addEventListener('change',event => { activeDay = event.target.value; message(''); render(); });
+byId('part').addEventListener('change',updateExport);
 byId('remove').addEventListener('click',() => {
-  if (!confirm('Remove this checklist from this phone? Export any checkoffs you still need first.')) return;
-  localStorage.removeItem(listPrefix + activeId);
+  if (!confirm('Remove all saved lists for this day from this phone? Export any checkoffs you still need first.')) return;
+  const removed = savedLists().filter(list => list.day === activeDay);
+  for (const list of removed) localStorage.removeItem(listPrefix + list.id);
   const retained = new Set(savedLists().flatMap(list => list.rows.map(row => row[2])));
-  for (const [,,key] of current.rows) if (key && !retained.has(key)) localStorage.removeItem(markPrefix + key);
+  for (const [,,key] of removed.flatMap(list => list.rows)) if (key && !retained.has(key)) localStorage.removeItem(markPrefix + key);
   message('Checklist removed from this phone.');
   render();
 });
